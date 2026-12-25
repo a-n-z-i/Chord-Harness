@@ -1,0 +1,13 @@
+# 本机自检输出与临时文件
+*.log
+node_modules/
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# 不要把真实模型密钥或用户数据写进仓库
+.env
+.env.*
+*.local.json
+secrets/

@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Chord Harness · 网页逆向智能体",
+  "short_name": "Chord Harness",
+  "version": "0.12.0",
+  "description": "面向网页小白的逆向智能体浏览器插件：看得懂页面、控制台与网络，会写会跑脚本；主线与子 Agent 真双工，边执行边追问。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtePTANqfk8o76BFfJXPad6hr3cWXWibDuiww04t7ZRVRKDcwGx9y07aa9CzJNNBWfZRfyDrU//hpVaoXMfHVjqtwVQ4W5dgvaUQwL7oE31mGJcx81PWZTA8HOBV0EnYl820MUbsYN29AFfv3b0HIQcTVJMXBWF6c6j2Xkek5kjO43HRulY0RJdS92IJOnKxGOn1HlPyaUn29Fdgdgwvm5sQWU+oLwNKjqku/7ErXz00uLAVg4bNi65ryayjWcnYVg1Gqd0/5ymNjOWQjNa6jrj1CNIcGg9AIoS4p1+BUkEAqmxtJNlVgxa07/1Z8zLjBmG/eLC4ujTOG0mNMdfD5nQIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "打开 Chord Harness 控制台",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    }
+  },
+  "side_panel": {
+    "default_path": "panel/panel.html"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["lib/stealth.js"],
+      "run_at": "document_start",
+      "world": "MAIN",
+      "all_frames": true
+    }
+  ],
+  "permissions": [
+    "nativeMessaging",
+    "sidePanel",
+    "storage",
+    "tabs",
+    "activeTab",
+    "scripting",
+    "debugger",
+    "alarms"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'self'"
+  }
+}

@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Chord · 智能工作台</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <!-- 全局 SVG 资源：渐变与发光滤镜（所有图形均由 path 绘制） -->
+    <svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
+      <defs>
+        <linearGradient id="gBrand" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#4ce0ff" />
+          <stop offset="0.55" stop-color="#8b7bff" />
+          <stop offset="1" stop-color="#ff7ac8" />
+        </linearGradient>
+        <linearGradient id="gCyan" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#4ce0ff" />
+          <stop offset="1" stop-color="#8b7bff" />
+        </linearGradient>
+        <linearGradient id="gViolet" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#8b7bff" />
+          <stop offset="1" stop-color="#ff7ac8" />
+        </linearGradient>
+        <linearGradient id="gAmber" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0" stop-color="#ffd08a" />
+          <stop offset="1" stop-color="#ff8f6b" />
+        </linearGradient>
+        <linearGradient id="gLime" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#7dffb2" />
+          <stop offset="1" stop-color="#4ce0ff" />
+        </linearGradient>
+        <linearGradient id="gRose" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#ff6b8b" />
+          <stop offset="1" stop-color="#ff9a6b" />
+        </linearGradient>
+        <linearGradient id="gFade" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stop-color="#4ce0ff" stop-opacity="0.05" />
+          <stop offset="0.5" stop-color="#8b7bff" stop-opacity="0.9" />
+          <stop offset="1" stop-color="#ff7ac8" stop-opacity="0.05" />
+        </linearGradient>
+        <linearGradient id="gEdge" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#4ce0ff" />
+          <stop offset="1" stop-color="#8b7bff" />
+        </linearGradient>
+        <radialGradient id="gOrb" cx="0.5" cy="0.5" r="0.5">
+          <stop offset="0" stop-color="#4ce0ff" stop-opacity="0.55" />
+          <stop offset="1" stop-color="#4ce0ff" stop-opacity="0" />
+        </radialGradient>
+        <filter id="fGlow" x="-60%" y="-60%" width="220%" height="220%">
+          <feGaussianBlur stdDeviation="2.2" result="b" />
+          <feMerge>
+            <feMergeNode in="b" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <filter id="fGlowStrong" x="-80%" y="-80%" width="260%" height="260%">
+          <feGaussianBlur stdDeviation="4.5" result="b" />
+          <feMerge>
+            <feMergeNode in="b" />
+            <feMergeNode in="b" />
+            <feMergeNode in="SourceGraphic" />
+          </feMerge>
+        </filter>
+        <filter id="fSoft" x="-30%" y="-30%" width="160%" height="160%">
+          <feGaussianBlur stdDeviation="8" />
+        </filter>
+      </defs>
+    </svg>
+
+    <div class="aurora" aria-hidden="true">
+      <i class="orb o1"></i>
+      <i class="orb o2"></i>
+      <i class="orb o3"></i>
+      <svg class="aurora-grid" viewBox="0 0 400 800" preserveAspectRatio="none">
+        <path d="M0 80H400M0 160H400M0 240H400M0 320H400M0 400H400M0 480H400M0 560H400M0 640H400M0 720H400" />
+        <path d="M50 0V800M100 0V800M150 0V800M200 0V800M250 0V800M300 0V800M350 0V800" />
+      </svg>
+    </div>
+
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" id="brandMark"></span>
+          <div class="brand-text">
+            <strong>CHORD</strong>
+          <small>智能工作台</small>
+          </div>
+        </div>
+        <div class="top-actions">
+          <button class="conn-pill" id="connPill" data-action="go-system" title="查看连接详情">
+            <span class="conn-dot"></span>
+            <span class="conn-label" id="connLabel">连接中…</span>
+          </button>
+          <button class="icon-btn" data-action="refresh" title="立即刷新" aria-label="立即刷新" id="refreshBtn"></button>
+        </div>
+      </header>
+
+      <nav class="tabs" id="tabs" role="tablist" aria-label="主导航">
+        <span class="tab-ind" id="tabInd" aria-hidden="true"></span>
+        <button class="tab is-active" role="tab" aria-selected="true" data-tab="console" id="tabBtn-console">
+          <span class="tab-ico"></span><span>会话</span>
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="map" id="tabBtn-map">
+          <span class="tab-ico"></span><span>运行图</span>
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="providers" id="tabBtn-providers">
+          <span class="tab-ico"></span><span>模型</span>
+        </button>
+        <button class="tab" role="tab" aria-selected="false" data-tab="system" id="tabBtn-system">
+          <span class="tab-ico"></span><span>系统</span>
+        </button>
+      </nav>
+
+      <main id="main">
+        <!-- 会话 -->
+        <section class="tabpane is-active" data-pane="console" id="pane-console">
+          <div class="session-bar">
+            <button class="session-current" data-action="open-sessions" id="sessionCurrent" title="会话记录">
+              <span class="sc-ico" data-ico="chat"></span>
+              <span class="sc-title" id="sessionTitle">新会话</span>
+              <span class="session-count" id="sessionCount">0</span>
+              <span class="sc-chev" data-ico="chevronDown"></span>
+            </button>
+            <button class="session-new" data-action="new-chat" title="开始新会话">
+              <span data-ico="plus"></span>新会话
+            </button>
+          </div>
+
+          <div class="chat-scroll" id="chatScroll">
+            <div id="chatThread"></div>
+          </div>
+
+          <div class="composer-dock" id="composerDock">
+            <form class="composer-box" id="composer" autocomplete="off">
+              <div class="mode-menu" id="modeMenu" hidden></div>
+              <div class="url-row" id="urlRow" hidden>
+                <span class="ur-ico" data-ico="link"></span>
+                <input id="urlInput" type="url" maxlength="2048" placeholder="目标地址（可选），例如 https://example.com" spellcheck="false" />
+                <button type="button" class="ur-close" data-action="toggle-url" aria-label="收起地址栏"><span data-ico="stop"></span></button>
+              </div>
+              <textarea id="goalInput" rows="1" maxlength="4000" placeholder="描述你的目标，例如：检查当前页面的报错并给出修复建议"></textarea>
+              <div class="composer-bar">
+                <div class="composer-left">
+                  <button type="button" class="dock-btn mode-btn" data-action="toggle-mode-menu" id="modeBtn" title="任务模式">
+                    <span class="dock-ico" id="modeBtnIco"></span><span id="modeBtnLabel">自动</span><span class="mb-chev" data-ico="chevronDown"></span>
+                  </button>
+                  <button type="button" class="dock-btn" data-action="toggle-url" id="urlBtn" title="指定目标地址">
+                    <span class="dock-ico" data-ico="link"></span><span id="urlBtnLabel">目标地址</span>
+                  </button>
+                  <button type="button" class="dock-btn stop-pill" data-action="stop-current" id="stopBtn" hidden title="停止当前任务">
+                    <span class="dock-ico" data-ico="stop"></span>停止
+                  </button>
+                  <span class="session-ctx" id="sessionCtx"></span>
+                </div>
+                <div class="composer-right">
+                  <button type="button" class="dock-btn model-pill" data-action="go-providers" id="modelPill" title="当前模型（点击管理）">
+                    <span class="dock-ico" data-ico="cpu"></span><span id="modelPillLabel">模型</span>
+                  </button>
+                  <button type="submit" class="send-btn" id="submitBtn" aria-label="发送">
+                    <span class="send-ico" id="sendIco" data-ico="arrowUp"></span>
+                  </button>
+                </div>
+              </div>
+            </form>
+            <div class="dock-hint">Enter 发送 · Shift + Enter 换行 · 已长期授权浏览器操作，自动执行</div>
+          </div>
+        </section>
+
+        <!-- 运行图 -->
+        <section class="tabpane" data-pane="map" id="pane-map">
+          <div class="section-head reveal">
+            <div>
+              <span class="kicker"><span class="k-ico" data-ico="orbit"></span>运行链路 · 实时遥测</span>
+              <h2>实时运行图</h2>
+            </div>
+            <span class="live-tag"><i></i>LIVE</span>
+          </div>
+          <div class="map-wrap card reveal" id="mapWrap">
+            <div class="map-live" id="mapLive"></div>
+            <div id="mapSvg"></div>
+          </div>
+          <div class="map-info card" id="mapInfo"></div>
+        </section>
+
+        <!-- 模型路由 -->
+        <section class="tabpane" data-pane="providers" id="pane-providers">
+          <div id="providersView"></div>
+        </section>
+
+        <!-- 系统 -->
+        <section class="tabpane" data-pane="system" id="pane-system">
+          <div id="systemView"></div>
+        </section>
+      </main>
+
+      <div id="drawerRoot"></div>
+      <div id="toasts" class="toasts" aria-live="polite"></div>
+      <div id="modalRoot"></div>
+    </div>
+
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
