@@ -4,6 +4,7 @@
  * 界面所有图标、进度环、状态轨迹、运行图谱均由 SVG <path> 绘制与驱动。
  */
 import { ICONS, icon, rr, circle, brandMark } from './icons.js';
+import { analyzeFileInSandbox, saveExport, getFileLimits } from './file-ingest.js';
 
 /* ================================================================== */
 /* 元数据                                                              */
@@ -123,6 +124,9 @@ const FEATURE_CHIPS = [
   ['flow', '双工并行'],
   ['book', '长期记忆'],
   ['layers', '角色人设'],
+  ['record', '隔离无痕录制'],
+  ['paperclip', '多模态附件'],
+  ['blocks', '多 Harness 工作台'],
 ];
 
 /* ================================================================== */
@@ -153,6 +157,14 @@ const store = {
   prevStates: new Map(),
   firstSnapshot: false,
   sig: {},
+  attachments: [],
+  attachSeq: 0,
+  recorder: { available: true, active: null, recordings: [], vault: { available: false, entries: 0, ephemeral: true } },
+  prevRecorderActiveId: null,
+  recBusy: false,
+  recModal: null, // 'library' | 'export' | 'error'
+  exportTargetId: null,
+  recError: '',
 };
 
 let port = null;
@@ -348,10 +360,22 @@ function applyEnvelope(msg, force = false) {
       memory: Array.isArray(msg.snapshot.memory) ? msg.snapshot.memory : [],
       personas: Array.isArray(msg.snapshot.personas) ? msg.snapshot.personas : [],
       activePersonaId: msg.snapshot.activePersonaId ?? null,
+      storage: msg.snapshot.storage && typeof msg.snapshot.storage === 'object' ? msg.snapshot.storage : null,
     };
   }
   if (msg.connection) store.connection = { ...store.connection, ...msg.connection };
   if (msg.settings) store.settings = { ...store.settings, ...msg.settings };
+  if (msg.recorder && typeof msg.recorder === 'object') {
+    const prevActiveId = store.prevRecorderActiveId || (store.recorder && store.recorder.active && store.recorder.active.id) || null;
+    const wasActive = !!store.recorder?.active;
+    store.recorder = {
+      available: msg.recorder.available !== false,
+      active: msg.recorder.active || null,
+      recordings: Array.isArray(msg.recorder.recordings) ? msg.recorder.recordings : [],
+      vault: msg.recorder.vault || { available: false, entries: 0, ephemeral: true },
+    };
+    onRecorderEnvelope(wasActive ? prevActiveId : null);
+  }
 
   updateHeader();
   detectTransitions();
@@ -401,6 +425,15 @@ function applyEnvelope(msg, force = false) {
 
 function detectTransitions() {
   const first = !store.firstSnapshot;
+  const storage = store.snapshot.storage;
+  if (storage && storage.ok === false && storage.unsaved) {
+    if (!store._storageWarned) {
+      store._storageWarned = true;
+      showToast('状态未能保存到扩展存储：' + (storage.lastError || '未知错误') + '。新的高风险操作已阻止派发，请检查存储空间后重试。', 'err');
+    }
+  } else if (storage && storage.ok) {
+    store._storageWarned = false;
+  }
   for (const t of store.snapshot.tasks) {
     const prev = store.prevStates.get(t.id);
     if (!first && prev && prev !== t.state) {
@@ -426,6 +459,8 @@ function injectStaticIcons() {
   if (bm) bm.innerHTML = brandMark();
   const rb = $('#refreshBtn');
   if (rb) rb.innerHTML = icon('refresh');
+  const rl = $('#recLibBtn');
+  if (rl) rl.innerHTML = icon('record');
   const tabIcons = { console: 'chat', map: 'orbit', providers: 'cpu', system: 'gear' };
   for (const [k, n] of Object.entries(tabIcons)) {
     const el = $(`#tabBtn-${k} .tab-ico`);
@@ -443,10 +478,13 @@ function updateHeader(overrideLabel) {
   if (app) app.dataset.conn = mode;
   const label = $('#connLabel');
   const labels = { native: '在线', demo: '在线', offline: '离线', connecting: '连接中…' };
-  if (label) label.textContent = overrideLabel || labels[mode] || '连接中…';
+  const storageBad = store.snapshot?.storage && store.snapshot.storage.ok === false && store.snapshot.storage.unsaved;
+  if (label) label.textContent = storageBad ? '未保存' : overrideLabel || labels[mode] || '连接中…';
   const pill = $('#connPill');
   if (pill) {
-    pill.title =
+    pill.title = storageBad
+      ? '状态未能保存：' + (store.snapshot.storage.lastError || '扩展存储写入失败') + '。新的高风险操作已阻止派发。'
+      :
       mode === 'native'
         ? '本地控制器已连接'
         : mode === 'demo'
@@ -1491,7 +1529,7 @@ function turnsHTML(t) {
   const msgs = Array.isArray(d.messages) ? d.messages : null;
   if (!msgs) {
     return (Array.isArray(d.chat) ? d.chat : [])
-      .map((m) => (m.role === 'user' ? chatUserBubble(m.text, '继续追问', m.at) : chatPlainAssistant({ text: m.text, at: m.at })))
+      .map((m) => (m.role === 'user' ? chatUserBubble(m.text, '继续追问', m.at, '', m.attachments) : chatPlainAssistant({ text: m.text, at: m.at })))
       .join('');
   }
   const branches = new Map((Array.isArray(d.branches) ? d.branches : []).map((b) => [b.id, b]));
@@ -1518,7 +1556,7 @@ function turnsHTML(t) {
       const b = bid ? branches.get(bid) : null;
       if (bid) {
         const chips = `<span class="chip chip-duplex">${icon('flow')}并行追问</span>`;
-        parts.push(chatUserBubble(m.text, null, m.at, chips));
+        parts.push(chatUserBubble(m.text, null, m.at, chips, m.attachments));
         if (b) {
           parts.push(branchCardHTML(t, b));
           renderedBranches.add(b.id);
@@ -1526,7 +1564,7 @@ function turnsHTML(t) {
       } else {
         const mm = modeMeta(t.mode);
         const firstChips = i === 0 ? `<span class="chip">${icon(mm.icon)}${esc(mm.label)}模式</span>${t.targetUrl ? `<span class="chip">${icon('link')}${esc(shortUrl(t.targetUrl))}</span>` : ''}` : '';
-        parts.push(chatUserBubble(m.text, i === 0 ? null : '继续追问', m.at, firstChips));
+        parts.push(chatUserBubble(m.text, i === 0 ? null : '继续追问', m.at, firstChips, m.attachments));
         const ans = answerFor.get(m);
         if (ans) {
           if (completed && ans === lastAssistant) parts.push(finalAnswerMessageHTML(t, ans));
@@ -1540,7 +1578,7 @@ function turnsHTML(t) {
   // 兼容旧数据：未关联到用户消息的并行分支补在末尾
   for (const b of branches.values()) {
     if (renderedBranches.has(b.id)) continue;
-    parts.push(chatUserBubble(b.question || '（并行问题）', null, b.createdAt, `<span class="chip chip-duplex">${icon('flow')}并行追问</span>`));
+    parts.push(chatUserBubble(b.question || '（并行问题）', null, b.createdAt, `<span class="chip chip-duplex">${icon('flow')}并行追问</span>`, b.attachments));
     parts.push(branchCardHTML(t, b));
   }
   return parts.join('');
@@ -1607,9 +1645,22 @@ function mainLiveBlockHTML(t, at) {
   </div>`;
 }
 
-function chatUserBubble(text, chipLabel, at, extraChips = '') {
+function msgAttachmentsHTML(attachments) {
+  const list = Array.isArray(attachments) ? attachments : [];
+  if (!list.length) return '';
+  const chip = (a) => {
+    if (!a) return '';
+    if (a.kind === 'recording') return `<span class="msg-att is-rec">${icon('record')}<b>${esc(a.title || a.recording?.title || '录制包')}</b><small>${esc(a.summary?.counts ? `${a.summary.counts.actions} 动作 · ${a.summary.counts.requests} 请求` : '录制包')}</small></span>`;
+    const risk = a.risk && ['medium', 'high'].includes(a.risk.level) ? `<small class="att-risk is-${esc(a.risk.level)}">${a.risk.level === 'high' ? '高风险' : '需注意'}</small>` : '';
+    return `<span class="msg-att">${icon(a.category === 'image' ? 'eye' : a.category === 'executable' ? 'shield' : a.category === 'archive' ? 'inbox' : a.category === 'code' ? 'terminal' : 'book')}<b>${esc(a.name || '附件')}</b><small>${esc(a.detected?.label || a.category || '文件')}</small>${risk}</span>`;
+  };
+  return `<div class="msg-attachments">${list.map(chip).join('')}</div>`;
+}
+
+function chatUserBubble(text, chipLabel, at, extraChips = '', attachments = []) {
   return `<div class="msg user">
     <div class="bubble user-bubble">${esc(text)}</div>
+    ${msgAttachmentsHTML(attachments)}
     <div class="msg-meta">${extraChips}${chipLabel ? `<span class="chip">${icon('chat')}${esc(chipLabel)}</span>` : ''}<span>${clockTime(at)}</span></div>
   </div>`;
 }
@@ -1655,6 +1706,7 @@ function chatThreadHTML(t) {
 
 /* 审批倒计时环（JS 驱动 path 的 stroke-dashoffset） */
 function tickCountdowns() {
+  updateRecorderUI();
   $$('.approval-card').forEach((card) => {
     const until = Number(card.dataset.until) || 0;
     const remain = Math.max(0, until - Date.now());
@@ -1671,6 +1723,501 @@ function tickCountdowns() {
 }
 
 /* ================================================================== */
+/* 隔离无痕录制 · 录制库 · 受控导出                                     */
+/* ================================================================== */
+function fmtSize(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + ' B';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+  return (v / 1024 / 1024).toFixed(1) + ' MB';
+}
+
+function fmtDuration(ms) {
+  const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function updateRecorderUI() {
+  const active = store.recorder?.active || null;
+  const btn = $('#recordBtn');
+  const label = $('#recordBtnLabel');
+  if (btn) {
+    btn.classList.toggle('is-recording', !!active);
+    btn.classList.toggle('is-busy', !!store.recBusy);
+    btn.disabled = !!store.recBusy;
+    btn.title = active ? '停止录制：自动整理为结构化文件并附加到输入框，随后关闭无痕窗口' : '录制：自动创建隔离无痕窗口，记录操作与网络并整理成可复用文件';
+  }
+  if (label) label.textContent = active ? `停止 ${fmtDuration(Date.now() - (active.startedAt || Date.now()))}` : '录制';
+  const lib = $('#recLibBtn');
+  if (lib) {
+    lib.classList.toggle('has-active', !!active);
+    lib.title = active ? `录制中 · ${fmtDuration(Date.now() - active.startedAt)} · 点击打开录制与产物` : `录制与产物（${store.recorder?.recordings?.length || 0}）`;
+  }
+}
+
+function onRecorderEnvelope(prevActiveId) {
+  const active = store.recorder?.active || null;
+  const liveChanged = !!active !== !!store.prevRecorderActiveId;
+  store.prevRecorderActiveId = active?.id || null;
+  updateRecorderUI();
+  if (liveChanged) updateDock();
+  const sig = active ? `a:${active.id}:${active.counts?.actions || 0}:${active.counts?.requests || 0}` : `i:${store.recorder?.recordings?.length || 0}:${store.recorder?.vault?.entries || 0}`;
+  if (store.recSig !== sig) {
+    store.recSig = sig;
+    if (store.tab === 'system') renderSystem();
+  }
+  if (store.recModal === 'library') renderRecordingsModal();
+  if (prevActiveId && !active) {
+    // 录制刚刚结束（用户点击停止 / 关闭录制窗口 / 后台自动收尾）：自动整理并附加到输入框
+    attachRecordingById(prevActiveId, { auto: true });
+  }
+}
+
+function showRecorderError(message) {
+  store.recModal = 'error';
+  store.recError = String(message || '录制失败');
+  openModal(`<div class="modal-backdrop is-center" data-action="modal-backdrop">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-label="录制提示">
+      <div class="modal-head">
+        <div class="modal-title">${icon('alert')}<span>无法开始录制</span></div>
+        <button class="icon-btn" data-action="close-modal" title="关闭" aria-label="关闭">${icon('stop')}</button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-text rec-error-text">${esc(store.recError)}</div>
+        <div class="rec-error-steps">
+          <div><b>1.</b> 打开 <code>chrome://extensions</code>，找到 <b>Chord Harness</b>，进入「详情」。</div>
+          <div><b>2.</b> 打开 <b>允许在无痕模式下运行</b>；如果扩展被浏览器停用，点「启用」恢复。</div>
+          <div><b>3.</b> 回到这里再次点击「录制」。</div>
+        </div>
+        <div class="confirm-actions"><button class="btn-ghost" data-action="close-modal">${icon('check')}知道了</button></div>
+      </div>
+    </div>
+  </div>`);
+}
+
+async function toggleRecording() {
+  if (store.recBusy) return;
+  const active = store.recorder?.active;
+  if (active) {
+    store.recBusy = true;
+    updateRecorderUI();
+    showToast('正在停止录制并整理结构化产物…', 'info');
+    const res = await rpc('recorder.stop', { id: active.id }, 30000);
+    store.recBusy = false;
+    updateRecorderUI();
+    if (res.ok) {
+      showToast('录制已停止：正在整理并附加到输入框', 'ok');
+      if (res.result?.recordingId) attachRecordingById(res.result.recordingId, { auto: true });
+    } else {
+      showToast('停止录制失败：' + (res.error?.message || res.error?.code || '未知错误'), 'err');
+    }
+    return;
+  }
+  let startUrl = ($('#urlInput')?.value || '').trim();
+  if (!startUrl && /^https?:\/\//i.test(store.activeTab?.url || '')) startUrl = store.activeTab.url;
+  if (!/^https?:\/\/[^\s]+$/i.test(startUrl)) startUrl = '';
+  store.recBusy = true;
+  updateRecorderUI();
+  showToast('正在创建隔离无痕窗口…', 'info');
+  const res = await rpc('recorder.start', { startUrl }, 30000);
+  store.recBusy = false;
+  updateRecorderUI();
+  if (res.ok) {
+    showToast('录制已开始：请在新打开的无痕窗口里操作，完成后回到这里点「停止」', 'ok');
+  } else {
+    showRecorderError(res.error?.message || res.error?.code || '未知错误');
+  }
+}
+
+async function attachRecordingById(id, { auto = false } = {}) {
+  if (!id) return;
+  if (!store.attaching) store.attaching = new Set();
+  if (store.attaching.has(id)) return;
+  if (store.attachments.some((a) => a.kind === 'recording' && a.recordingId === id)) {
+    if (!auto) showToast('这个录制包已经在输入框里了', 'info');
+    return;
+  }
+  if (store.attachments.filter((a) => a.kind === 'recording').length >= 6) {
+    showToast('一次最多附加 6 个录制包', 'err');
+    return;
+  }
+  store.attaching.add(id);
+  try {
+    const res = await rpc('recorder.attach', { id }, 60000);
+    if (!res.ok) {
+      showToast('读取录制包失败：' + (res.error?.message || res.error?.code || '未知错误'), 'err');
+      return;
+    }
+    const r = res.result;
+    if (!r?.recording) return;
+    if (store.attachments.some((a) => a.kind === 'recording' && a.recordingId === id)) return;
+    const title = r.recording.title || r.summary?.title || '录制包';
+    const counts = r.summary?.counts || {};
+    store.attachments.push({
+      key: 'recording-' + id,
+      id: 'att_rec_' + id,
+      kind: 'recording',
+      status: 'ready',
+      name: `${title}.recording.zip`,
+      title,
+      recordingId: id,
+      summary: r.summary,
+      recording: r.recording,
+    });
+    renderAttachments();
+    if (auto) showToast(`录制已整理并附加：${counts.actions || 0} 个动作 · ${counts.requests || 0} 个请求 · ${counts.pages || 0} 个页面`, 'ok');
+  } finally {
+    store.attaching.delete(id);
+  }
+}
+
+function recStatusChip(item, isActive) {
+  const status = isActive ? 'recording' : item.status || 'stopped';
+  if (status === 'recording') return `<span class="rec-badge is-recording">${icon('record')}录制中</span>`;
+  return `<span class="rec-badge is-done">${icon('check')}已整理</span>`;
+}
+
+function renderRecordingsModal() {
+  store.recModal = 'library';
+  const list = store.recorder?.recordings || [];
+  const active = store.recorder?.active;
+  const vault = store.recorder?.vault || {};
+  const rows = list
+    .map((r) => {
+      const running = !!active && active.id === r.id;
+      const counts = r.counts || {};
+      const red = r.redactions?.total || 0;
+      return `<div class="rec-row ${running ? 'is-live' : ''}" data-rec-id="${esc(r.id)}">
+        <div class="rec-row-head"><strong>${esc(r.title || '未命名录制')}</strong>${recStatusChip(r, running)}</div>
+        <div class="rec-row-meta">${relTime(r.startedAt)} · ${running ? '进行中 ' + fmtDuration(Date.now() - r.startedAt) : fmtDuration((r.endedAt || r.startedAt) - r.startedAt)} · 无痕隔离${r.artifacts?.length ? ` · ${r.artifacts.length} 个结构化文件` : ''}</div>
+        <div class="rec-row-stats"><span>${icon('finger')}${counts.actions || 0} 动作</span><span>${icon('network')}${counts.requests || 0} 请求</span><span>${icon('globe')}${counts.pages || 0} 页面</span><span class="rec-red">${icon('shield')}${red ? '已脱敏 ' + red + ' 处' : '无需脱敏'}</span></div>
+        <div class="rec-row-actions">
+          <button class="mini-btn mini-cyan" data-action="attach-recording" data-id="${esc(r.id)}" ${running ? 'disabled' : ''}>${icon('paperclip')}附加到输入框</button>
+          <button class="mini-btn mini-amber" data-action="export-recording" data-id="${esc(r.id)}" ${running ? 'disabled' : ''}>${icon('download')}导出</button>
+          <button class="mini-btn mini-rose" data-action="delete-recording" data-id="${esc(r.id)}" ${running ? 'disabled' : ''}>${icon('trash')}删除</button>
+        </div>
+      </div>`;
+    })
+    .join('');
+  openModal(`<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal rec-modal" role="dialog" aria-modal="true" aria-label="录制与产物" id="recordingsModal">
+      <div class="modal-head">
+        <div class="modal-title">${icon('record')}<span>录制与产物</span></div>
+        <button class="icon-btn" data-action="close-modal" title="关闭" aria-label="关闭">${icon('stop')}</button>
+      </div>
+      <div class="modal-body">
+        <div class="rec-intro">
+          <div>${icon('lock')}每次录制都在独立的 <b>无痕窗口</b> 里进行，与普通窗口的 Cookie / 登录态隔离；停止后自动关闭录制窗口。</div>
+          <div class="rec-vault-line">${icon('key')}会话凭证库：${vault.available ? `AES-256-GCM 已解锁 · ${vault.entries || 0} 条密文` : '不可用'}${vault.ephemeral ? ' · 仅本次浏览器会话有效，退出即清除' : ''}</div>
+        </div>
+        <div class="rec-list">${rows || `<div class="rec-empty">${icon('inbox')}<div><b>还没有录制</b><span>关闭本窗口，点击输入框下方的「录制」按钮开始。操作过程、页面路径、网络请求与调试日志会自动整理成 HAR 等结构化文件。</span></div></div>`}</div>
+        <div class="rec-foot">${icon('shield')}录制落盘前已脱敏 Cookie、密码、Authorization、访问令牌与 API Key；授权还原原始值需在导出时二次确认，并写入本地审计日志。</div>
+      </div>
+    </div>
+  </div>`);
+}
+
+function openRecordingsModal() {
+  clearToasts();
+  renderRecordingsModal();
+}
+
+function openExportModal(id) {
+  const rec = (store.recorder?.recordings || []).find((x) => x.id === id);
+  if (!rec) return showToast('录制不存在或已被删除', 'err');
+  clearToasts();
+  store.recModal = 'export';
+  store.exportTargetId = id;
+  renderExportModal();
+}
+
+function renderExportModal() {
+  const rec = (store.recorder?.recordings || []).find((x) => x.id === store.exportTargetId);
+  if (!rec) {
+    closeModal();
+    return;
+  }
+  const byScope = rec.redactions?.byScope || {};
+  const vault = store.recorder?.vault || {};
+  const scopeRows = SENSITIVE_SCOPES_UI.map(([key, label]) => {
+    const n = Number(byScope[key] || 0);
+    return `<label class="export-scope ${vault.available && n ? '' : 'is-off'}"><input type="checkbox" name="exportScope" value="${key}" ${vault.available && n ? '' : 'disabled'} /><span><b>${esc(label)}</b><small>${n ? `录制中出现 ${n} 处` : '未出现'}</small></span></label>`;
+  }).join('');
+  openModal(`<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal rec-modal" role="dialog" aria-modal="true" aria-label="导出录制" id="exportModal">
+      <div class="modal-head">
+        <div class="modal-title">${icon('download')}<span>导出 · ${esc(rec.title || '录制')}</span></div>
+        <button class="icon-btn" data-action="close-modal" title="关闭" aria-label="关闭">${icon('stop')}</button>
+      </div>
+      <div class="modal-body">
+        <div class="rec-export-sum">
+          <span>${icon('finger')}${rec.counts?.actions || 0} 动作</span><span>${icon('network')}${rec.counts?.requests || 0} 请求</span><span>${icon('globe')}${rec.counts?.pages || 0} 页面</span><span>${icon('activity')}${rec.counts?.debugEvents || 0} 调试事件</span>
+        </div>
+        <div class="fld export-format-row"><label for="exportFormat">导出格式</label>
+          <select id="exportFormat">
+            <option value="zip">完整录制包 ZIP（manifest + network.har + actions.jsonl + pages.json + debug.jsonl + summary.json + report.md）</option>
+            <option value="har">HAR 1.2（仅 network.har）</option>
+            <option value="json">结构化 JSON 合集</option>
+            <option value="report">可读报告 Markdown</option>
+          </select>
+        </div>
+        <div class="export-block">
+          <div class="export-block-head">${icon('shield')}方式一：脱敏导出（推荐）</div>
+          <div class="export-desc">Cookie、密码、Authorization、令牌、API Key 与敏感输入保持为占位符，适合直接交给模型、同事或存档。</div>
+          <button type="button" class="btn-ghost export-btn" data-action="export-redacted" id="exportRedactedBtn">${icon('download')}导出脱敏版本</button>
+        </div>
+        <div class="export-block export-danger">
+          <div class="export-block-head">${icon('key')}方式二：受控授权导出（含原始敏感值）</div>
+          <div class="export-desc">仅在你明确授权的类别上，于导出瞬间用本次会话的加密凭证库还原原始值。授权 5 分钟内单次有效；本次导出会写入本地审计日志。浏览器重启后密文密钥失效，届时无法再还原。</div>
+          <div class="export-scopes">${scopeRows}</div>
+          <div class="fld export-confirm-row"><label for="exportConfirm">确认短语（请输入「授权导出」）</label><input id="exportConfirm" type="text" maxlength="20" autocomplete="off" placeholder="授权导出" ${vault.available ? '' : 'disabled'} /></div>
+          <button type="button" class="btn-danger export-btn" data-action="export-authorized" id="exportAuthorizedBtn" ${vault.available ? '' : 'disabled'}>${icon('key')}授权并导出原始值</button>
+          ${vault.available ? '' : '<div class="export-warn">会话凭证库不可用（可能是浏览器刚重启或加密 API 不可用），只能进行脱敏导出。</div>'}
+        </div>
+        <div class="rec-foot">${icon('info')}导出文件直接下载到本机；后台存储中的录制始终保持脱敏，不会被授权导出改写。</div>
+      </div>
+    </div>
+  </div>`);
+}
+
+const SENSITIVE_SCOPES_UI = [
+  ['cookies', 'Cookie 与会话'],
+  ['tokens', '访问令牌 / API Key'],
+  ['passwords', '密码与验证码'],
+  ['other', '其他敏感字段'],
+];
+
+async function runExport({ authorized = false } = {}) {
+  if (store.recBusy) return;
+  const id = store.exportTargetId;
+  if (!id) return;
+  const format = $('#exportFormat')?.value || 'zip';
+  let scopes = [];
+  let confirmText = '';
+  if (authorized) {
+    scopes = $$('#exportModal input[name="exportScope"]:checked').map((el) => el.value);
+    confirmText = $('#exportConfirm')?.value || '';
+    if (!scopes.length) return showToast('请至少勾选一类要授权还原的敏感凭证', 'err');
+    if (confirmText.trim() !== '授权导出') return showToast('请在确认框中输入「授权导出」', 'err');
+  }
+  store.recBusy = true;
+  const btns = $$('#exportModal .export-btn');
+  btns.forEach((b) => (b.disabled = true));
+  try {
+    let grantToken = '';
+    if (authorized) {
+      const grant = await rpc('recorder.authorizeExport', { id, includeSecrets: true, scopes, confirmText }, 15000);
+      if (!grant.ok) {
+        showToast('授权失败：' + (grant.error?.message || grant.error?.code || '未知错误'), 'err');
+        return;
+      }
+      grantToken = grant.result?.grantToken;
+    }
+    const params = authorized ? { id, format, includeSecrets: true, scopes, grantToken } : { id, format, includeSecrets: false };
+    const res = await rpc('recorder.export', params, 120000);
+    if (!res.ok) {
+      showToast('导出失败：' + (res.error?.message || res.error?.code || '未知错误'), 'err');
+      return;
+    }
+    try {
+      const saved = saveExport(res.result);
+      showToast((authorized ? '授权导出完成并已写入审计日志：' : '脱敏导出完成：') + saved.filename, 'ok');
+    } catch (e) {
+      showToast('保存文件失败：' + (e?.message || e), 'err');
+      return;
+    }
+    if (authorized) {
+      $$('#exportModal input[name="exportScope"]').forEach((el) => (el.checked = false));
+      const ci = $('#exportConfirm');
+      if (ci) ci.value = '';
+    }
+  } finally {
+    store.recBusy = false;
+    btns.forEach((b) => (b.disabled = false));
+    // 重新套用凭证库不可用时的禁用状态
+    if (store.recModal === 'export') {
+      const vaultOk = !!store.recorder?.vault?.available;
+      $$('#exportModal input[name="exportScope"]').forEach((el) => {
+        const n = Number((store.recorder?.recordings || []).find((r) => r.id === store.exportTargetId)?.redactions?.byScope?.[el.value] || 0);
+        if (!vaultOk || !n) el.disabled = true;
+      });
+      const ab = $('#exportAuthorizedBtn');
+      if (ab) ab.disabled = !vaultOk;
+      const rb = $('#exportRedactedBtn');
+      if (rb) rb.disabled = false;
+    }
+  }
+}
+
+function deleteRecording(id) {
+  const rec = (store.recorder?.recordings || []).find((x) => x.id === id);
+  if (!rec) return;
+  openConfirm({
+    title: '删除录制',
+    text: `确认删除录制「${rec.title || id}」？录制数据、指纹索引与已附加的草稿都会移除；已导出的文件不受影响。`,
+    confirmLabel: '删除录制',
+    danger: true,
+    onConfirm: async () => {
+      const res = await rpc('recorder.remove', { id }, 20000);
+      if (res.ok) {
+        store.attachments = store.attachments.filter((a) => !(a.kind === 'recording' && a.recordingId === id));
+        renderAttachments();
+        showToast('录制已删除', 'ok');
+        renderRecordingsModal();
+      } else showToast('删除失败：' + (res.error?.message || res.error?.code || '未知错误'), 'err');
+    },
+  });
+}
+
+/* ================================================================== */
+/* 多模态输入坞：图片 / 文档 / 代码 / 压缩包 / EXE                      */
+/* ================================================================== */
+function renderAttachments() {
+  const tray = $('#attachTray');
+  if (!tray) return;
+  const list = store.attachments || [];
+  tray.hidden = !list.length;
+  if (!list.length) {
+    tray.innerHTML = '';
+    return;
+  }
+  tray.innerHTML = list
+    .map((a) => {
+      if (a.kind === 'recording') {
+        const c = a.summary?.counts || {};
+        return `<div class="att-chip is-recording" data-key="${esc(a.key)}">
+          <button type="button" class="att-main" data-action="preview-attachment" data-key="${esc(a.key)}" title="点击预览或导出录制">
+            <span class="att-ico">${icon('record')}</span>
+            <span class="att-text"><b>${esc(a.title || a.name || '录制包')}</b><small>录制包 · ${c.actions || 0} 动作 · ${c.requests || 0} 请求 · HAR 1.2</small></span>
+          </button>
+          <button type="button" class="att-x" data-action="remove-attachment" data-key="${esc(a.key)}" title="移除附件" aria-label="移除附件">${icon('stop')}</button>
+        </div>`;
+      }
+      const busy = a.status === 'analyzing';
+      const err = a.status === 'error';
+      const risk = a.risk?.level;
+      const badge = err ? `<span class="att-risk is-high">解析失败</span>` : busy ? `<span class="att-risk is-busy">沙箱解析中…</span>` : risk === 'high' ? `<span class="att-risk is-high">高风险</span>` : risk === 'medium' ? `<span class="att-risk is-medium">需注意</span>` : a.status === 'ready' ? `<span class="att-risk is-ok">${esc(a.detected?.label || a.category || '已解析')}</span>` : '';
+      const ico = err ? 'alert' : a.category === 'image' ? 'eye' : a.category === 'executable' ? 'shield' : a.category === 'archive' ? 'inbox' : a.category === 'code' ? 'terminal' : 'book';
+      return `<div class="att-chip ${busy ? 'is-busy' : ''} ${err ? 'is-error' : ''}" data-key="${esc(a.key)}" title="${esc(err ? a.error || '解析失败' : a.name)}">
+        <button type="button" class="att-main" data-action="preview-attachment" data-key="${esc(a.key)}">
+          <span class="att-ico">${icon(ico)}</span>
+          <span class="att-text"><b>${esc(a.name || '文件')}</b><small>${fmtSize(a.size)}${a.sha256 ? ' · ' + a.sha256.slice(0, 10) : ''}</small></span>
+        </button>
+        ${badge}
+        <button type="button" class="att-x" data-action="remove-attachment" data-key="${esc(a.key)}" title="移除附件" aria-label="移除附件">${icon('stop')}</button>
+      </div>`;
+    })
+    .join('');
+}
+
+function readyAttachmentPayload() {
+  const out = [];
+  for (const a of store.attachments || []) {
+    if (!a || a.status !== 'ready') continue;
+    if (a.kind === 'recording') {
+      out.push({ id: a.id, kind: 'recording', name: a.name, title: a.title, recordingId: a.recordingId, summary: a.summary, recording: a.recording });
+    } else {
+      out.push({
+        id: a.id, kind: 'file', name: a.name, size: a.size, mime: a.mime, category: a.category, ext: a.ext, sha256: a.sha256,
+        detected: a.detected, text: a.text, preview: a.preview, truncated: a.truncated, metadata: a.metadata, sandbox: a.sandbox, risk: a.risk, warnings: a.warnings, visionDataUrl: a.visionDataUrl,
+      });
+    }
+  }
+  return out;
+}
+
+async function addFiles(fileList) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length) return;
+  const limits = getFileLimits();
+  const existingFiles = store.attachments.filter((a) => a.kind === 'file').length;
+  const room = Math.max(0, limits.maxFiles - existingFiles);
+  if (room <= 0) {
+    showToast(`一次最多附加 ${limits.maxFiles} 个文件`, 'err');
+    return;
+  }
+  if (files.length > room) showToast(`附件数量超过上限，只接收前 ${room} 个文件`, 'err');
+  let total = store.attachments.reduce((n, a) => n + (a.kind === 'file' ? Number(a.size) || 0 : 0), 0);
+  for (const file of files.slice(0, room)) {
+    if (file.size > limits.maxFileBytes) {
+      showToast(`「${file.name}」超过单文件上限 ${Math.round(limits.maxFileBytes / 1024 / 1024)} MB，已跳过`, 'err');
+      continue;
+    }
+    if (total + file.size > limits.maxTotalBytes) {
+      showToast(`附件总大小超过 ${Math.round(limits.maxTotalBytes / 1024 / 1024)} MB，已停止添加`, 'err');
+      break;
+    }
+    total += file.size;
+    const key = 'file-' + ++store.attachSeq;
+    const entry = { key, id: 'att_' + key, kind: 'file', status: 'analyzing', name: file.name, size: file.size, mime: file.type || '' };
+    store.attachments.push(entry);
+    renderAttachments();
+    analyzeFileInSandbox(file)
+      .then((result) => {
+        const idx = store.attachments.findIndex((a) => a.key === key);
+        if (idx < 0) return;
+        store.attachments[idx] = { ...result, key, id: entry.id, kind: 'file', status: 'ready' };
+        renderAttachments();
+        if (result.risk?.level === 'high') showToast(`「${result.name}」已被隔离沙箱标记为高风险：${result.risk.findings?.[0]?.title || '请查看分析'}（未执行）`, 'info');
+      })
+      .catch((err) => {
+        const cur = store.attachments.find((a) => a.key === key);
+        if (!cur) return;
+        cur.status = 'error';
+        cur.error = String(err?.message || err);
+        renderAttachments();
+        showToast(`「${file.name}」解析失败：${cur.error}`, 'err');
+      });
+  }
+  updateDock();
+}
+
+function removeAttachment(key) {
+  store.attachments = store.attachments.filter((a) => a.key !== key);
+  renderAttachments();
+  updateDock();
+}
+
+function clearAttachments() {
+  store.attachments = [];
+  renderAttachments();
+}
+
+function previewAttachment(key) {
+  const a = (store.attachments || []).find((x) => x.key === key);
+  if (!a) return;
+  if (a.kind === 'recording') {
+    openExportModal(a.recordingId);
+    return;
+  }
+  if (a.status === 'analyzing') return showToast('沙箱还在解析这个文件，请稍等…', 'info');
+  if (a.status === 'error') return showToast('解析失败：' + (a.error || '未知错误'), 'err');
+  clearToasts();
+  store.recModal = 'preview';
+  store.previewAttachmentKey = key;
+  const findings = (a.risk?.findings || []).map((f) => `<li><b>[${esc(f.severity)}] ${esc(f.title)}</b>${f.detail ? '：' + esc(String(f.detail).slice(0, 400)) : ''}</li>`).join('');
+  const text = String(a.text || '');
+  const preview = text ? text.slice(0, 5000) + (text.length > 5000 ? '\n…（预览截取前 5000 字符，完整提取内容已随附件进入 Agent 输入）' : '') : '（此文件没有可读文本内容；图片仅提供元数据/视觉输入，二进制仅保留哈希与识别结果）';
+  const meta = { 检测类型: a.detected?.label, 分类: a.category, MIME: a.mime, 'SHA-256': a.sha256, 沙箱: a.sandbox, 图片元数据: a.metadata?.image, PE摘要: a.metadata?.pe ? { 格式: a.metadata.pe.format, 架构: a.metadata.pe.machineName, 子系统: a.metadata.pe.subsystem, 可疑API: a.metadata.pe.suspiciousApis, 签名: a.metadata.pe.signature, 加壳迹象: a.metadata.pe.packerHints } : undefined };
+  openModal(`<div class="modal-backdrop" data-action="modal-backdrop">
+    <div class="modal rec-modal" role="dialog" aria-modal="true" aria-label="附件取证预览">
+      <div class="modal-head">
+        <div class="modal-title">${icon('shield')}<span>${esc(a.name)}</span></div>
+        <button class="icon-btn" data-action="close-modal" title="关闭" aria-label="关闭">${icon('stop')}</button>
+      </div>
+      <div class="modal-body">
+        <div class="rec-export-sum"><span>${fmtSize(a.size)}</span><span>${esc(a.detected?.label || a.category || '')}</span><span class="att-risk is-${esc(a.risk?.level || 'low')}">风险：${esc(a.risk?.level || 'low')} ${a.risk?.score || 0}/100</span></div>
+        <div class="export-desc" style="margin:8px 0">${icon('lock')}隔离沙箱：不执行、不联网、不写磁盘。EXE 等可执行文件只做静态结构分析，未执行任何指令。</div>
+        ${findings ? `<div class="export-block"><div class="export-block-head">${icon('alert')}风险发现</div><ul class="att-findings">${findings}</ul></div>` : ''}
+        ${(a.warnings || []).length ? `<div class="export-warn">${a.warnings.map((w) => esc(w)).join('<br>')}</div>` : ''}
+        <details class="att-meta"><summary>技术元数据</summary><pre>${esc(JSON.stringify(meta, null, 2))}</pre></details>
+        <div class="export-block"><div class="export-block-head">${icon('book')}提取内容预览</div><pre class="att-preview">${esc(preview)}</pre></div>
+      </div>
+    </div>
+  </div>`);
+}
+
+/* ================================================================== */
 /* 底部输入坞                                                          */
 /* ================================================================== */
 function updateDock() {
@@ -1684,7 +2231,8 @@ function updateDock() {
   if (!modeBtn) return;
 
   modeBtn.hidden = !!t;
-  if (urlBtn) urlBtn.hidden = !!t;
+  const recActive = !!store.recorder?.active;
+  if (urlBtn) urlBtn.hidden = !!t || recActive;
 
   const modeIco = $('#modeBtnIco');
   if (modeIco) modeIco.innerHTML = icon(mm.icon);
@@ -1695,7 +2243,7 @@ function updateDock() {
   if (urlBtn) {
     urlBtn.classList.toggle('is-on', !!(store.urlOpen || urlVal));
     const ul = $('#urlBtnLabel');
-    if (ul) ul.textContent = urlVal ? '已指定地址' : '目标地址';
+    if (ul) ul.textContent = urlVal ? '已指定' : '目标地址';
   }
   if (urlRow) urlRow.hidden = !!t || !(store.urlOpen || !!urlVal);
 
@@ -1723,6 +2271,7 @@ function updateDock() {
 
   renderModeMenu();
   updateSessionBar();
+  updateRecorderUI();
 }
 
 function renderModeMenu() {
@@ -2148,6 +2697,14 @@ function ensureProvidersBuilt() {
           </div>
           <div class="fld"><label for="pf-key">API Key（可选）</label><input id="pf-key" type="password" maxlength="4096" placeholder="sk-…" autocomplete="new-password" /></div>
         </div>
+        <div class="fld"><label for="pf-vision">图片输入能力（多模态附件按实际支持情况发送）</label>
+          <select id="pf-vision">
+            <option value="auto">自动识别 — 按模型 ID 判断是否属于视觉 / 多模态模型（推荐）</option>
+            <option value="on">开启 — 该模型接口支持 image_url 图片输入</option>
+            <option value="off">关闭 — 只提供图片尺寸、格式与哈希元数据</option>
+          </select>
+          <small class="hint">自动识别不确定时请手动选择；若接口实际拒绝图片，引擎会自动去掉图片重试并告知原因。</small>
+        </div>
         <div class="form-actions">
           <button type="button" class="btn-ghost violet" id="provFormReset">${icon('refresh')}重置</button>
           <button type="submit" class="btn-ghost" id="provFormSave">${icon('check')}保存配置</button>
@@ -2285,6 +2842,7 @@ function fillProviderForm(p) {
   $('#pf-url').value = p.baseUrl || '';
   $('#pf-model').value = p.model || '';
   $('#pf-key').value = '';
+  $('#pf-vision').value = p.vision || 'auto';
   $('#pf-key').placeholder = p.hasKey ? '已保存密钥，留空保持不变' : 'sk-…';
   const pick = $('#pf-model-pick');
   if (pick) {
@@ -2305,6 +2863,7 @@ async function onProviderSubmit(e) {
     baseUrl: $('#pf-url').value.trim(),
     model: $('#pf-model').value.trim(),
     apiKey: $('#pf-key').value.trim(),
+    vision: $('#pf-vision')?.value || 'auto',
   };
   if (!payload.name || !payload.model || !payload.baseUrl) {
     showToast('请填写完整：名称、Base URL 与模型 ID', 'err');
@@ -2465,6 +3024,17 @@ function renderSystem() {
       <div><span class="kicker">${icon('gear')}系统与策略</span><h2>系统</h2></div>
     </div>
     ${connBannerHTML()}
+    <div class="card sys-card reveal" id="recorderSysCard">
+      <div class="sys-card-title">${icon('record')}录制与产物</div>
+      <div class="hint" style="margin:0 0 8px">无痕窗口隔离录制 → 自动整理为 HAR 1.2 / 动作 / 页面 / 调试日志；凭证默认脱敏，原始值只存于本次会话的加密凭证库，授权导出会写入审计日志。</div>
+      <div class="sys-row"><span class="sys-key">${icon('activity')}当前状态</span><span class="sys-val">${store.recorder?.active ? `录制中 · ${fmtDuration(Date.now() - store.recorder.active.startedAt)}` : '空闲'}</span></div>
+      <div class="sys-row"><span class="sys-key">${icon('inbox')}已保存录制</span><span class="sys-val">${store.recorder?.recordings?.length || 0} 条</span></div>
+      <div class="sys-row"><span class="sys-key">${icon('key')}会话凭证库</span><span class="sys-val">${store.recorder?.vault?.available ? `已解锁 · ${store.recorder.vault.entries || 0} 条密文` : '不可用'}</span></div>
+      <div class="actions-row" style="margin-top:8px">
+        <button class="btn-ghost violet" data-action="open-recordings">${icon('record')}打开录制与产物</button>
+        <button class="btn-ghost" data-action="toggle-recording">${icon(store.recorder?.active ? 'stop' : 'record')}${store.recorder?.active ? '停止录制' : '开始录制'}</button>
+      </div>
+    </div>
     ${personaCard}
     ${systemHeroSVG()}
     <div class="card sys-card reveal">
@@ -2512,10 +3082,13 @@ function openModal(html) {
 function closeModal() {
   store.report = null;
   store.confirm = null;
+  store.recModal = null;
+  store.exportTargetId = null;
   $('#modalRoot').innerHTML = '';
 }
 
 function openReportModal(data, task) {
+  store.recModal = null;
   store.report = { data, task };
   store.reportTab = 'html';
   renderReportModal();
@@ -2549,6 +3122,7 @@ function renderReportModal() {
 
 function openConfirm({ title, text, confirmLabel = '确认', danger = true, onConfirm }) {
   store.confirm = { title, text, confirmLabel, danger, onConfirm };
+  store.recModal = null;
   openModal(`<div class="modal-backdrop is-center" data-action="modal-backdrop">
     <div class="modal modal-sm" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="modal-head">
@@ -2583,6 +3157,11 @@ function showToast(text, tone = 'info') {
     el.classList.add('is-out');
     setTimeout(() => el.remove(), 260);
   }, 3200);
+}
+
+function clearToasts() {
+  const root = $('#toasts');
+  if (root) root.innerHTML = '';
 }
 
 function burstFromRefresh() {
@@ -2854,8 +3433,14 @@ async function onSubmit(e) {
   const ta = $('#goalInput');
   if (!ta) return;
   const text = ta.value.trim();
-  if (!text) {
-    showToast('先描述一下你的目标吧', 'err');
+  if (store.attachments.some((a) => a.status === 'analyzing')) {
+    showToast('还有附件正在隔离沙箱里解析，请稍候再发送', 'info');
+    return;
+  }
+  const attachments = readyAttachmentPayload();
+  if (!text && !attachments.length) {
+    if (store.attachments.some((a) => a.status === 'error')) showToast('附件解析失败，请移除或重新添加后再发送', 'err');
+    else showToast('描述一下你的目标，或添加录制包 / 图片 / 文件后再发送', 'err');
     ta.focus();
     return;
   }
@@ -2866,11 +3451,12 @@ async function onSubmit(e) {
 
   if (t) {
     // 追加需求：发给当前会话
-    const res = await rpc('task.followup', { id: t.id, text });
+    const res = await rpc('task.followup', { id: t.id, text, attachments }, 45000);
     store.busy.delete('submit');
     setSubmitting(false);
     if (res.ok) {
       ta.value = '';
+      clearAttachments();
       autoGrow();
       saveDraft();
       setFold('events:' + t.id, true);
@@ -2880,9 +3466,10 @@ async function onSubmit(e) {
     }
     if (res.error?.code === 'METHOD_NOT_FOUND') {
       // 原生控制器不支持追加：自动降级为新会话下发
-      const r2 = await rpc('task.create', { goal: text, targetUrl: '', mode: 'auto' });
+      const r2 = await rpc('task.create', { goal: text, targetUrl: '', mode: 'auto', attachments }, 45000);
       if (r2.ok && r2.result?.task) {
         ta.value = '';
+        clearAttachments();
         autoGrow();
         saveDraft();
         store.selectedTaskId = r2.result.task.id;
@@ -2900,11 +3487,12 @@ async function onSubmit(e) {
   }
 
   const urlEl = $('#urlInput');
-  const res = await rpc('task.create', { goal: text, targetUrl: (urlEl?.value || '').trim(), mode: store.composerMode });
+  const res = await rpc('task.create', { goal: text, targetUrl: (urlEl?.value || '').trim(), mode: store.composerMode, attachments }, 45000);
   store.busy.delete('submit');
   setSubmitting(false);
   if (res.ok && res.result?.task) {
     ta.value = '';
+    clearAttachments();
     if (urlEl) urlEl.value = '';
     store.urlOpen = false;
     store.modeMenuOpen = false;
@@ -2937,6 +3525,13 @@ function bindComposer() {
       form.requestSubmit();
     }
   });
+  ta.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files || [])];
+    if (!files.length) return;
+    const hasText = !!e.clipboardData.getData('text/plain');
+    if (!hasText) e.preventDefault();
+    addFiles(files);
+  });
   if (url) {
     url.addEventListener('input', () => {
       saveDraft();
@@ -2951,6 +3546,36 @@ function bindComposer() {
     });
   }
   form.addEventListener('submit', onSubmit);
+  const fi = $('#fileInput');
+  if (fi) {
+    fi.addEventListener('change', () => {
+      addFiles(fi.files);
+      fi.value = '';
+    });
+  }
+  const dock = $('#composerDock');
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  document.addEventListener('dragenter', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dock?.classList.add('is-dragover');
+  });
+  document.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    dock?.classList.add('is-dragover');
+  });
+  document.addEventListener('dragleave', (e) => {
+    if (!e.relatedTarget) dock?.classList.remove('is-dragover');
+  });
+  document.addEventListener('drop', (e) => {
+    if (!e.dataTransfer || !(e.dataTransfer.files || []).length) return;
+    e.preventDefault();
+    dock?.classList.remove('is-dragover');
+    addFiles(e.dataTransfer.files);
+    $('#goalInput')?.focus();
+  });
 }
 
 /* ================================================================== */
@@ -3019,6 +3644,27 @@ function bindGlobalEvents() {
       store.urlOpen = !store.urlOpen;
       updateDock();
       if (store.urlOpen) $('#urlInput')?.focus();
+    } else if (action === 'toggle-recording') {
+      toggleRecording();
+    } else if (action === 'open-recordings') {
+      openRecordingsModal();
+    } else if (action === 'attach-recording') {
+      attachRecordingById(el.dataset.id);
+      $('#goalInput')?.focus();
+    } else if (action === 'export-recording') {
+      openExportModal(el.dataset.id);
+    } else if (action === 'delete-recording') {
+      deleteRecording(el.dataset.id);
+    } else if (action === 'export-redacted') {
+      runExport({ authorized: false });
+    } else if (action === 'export-authorized') {
+      runExport({ authorized: true });
+    } else if (action === 'pick-attachments') {
+      $('#fileInput')?.click();
+    } else if (action === 'remove-attachment') {
+      removeAttachment(el.dataset.key);
+    } else if (action === 'preview-attachment') {
+      previewAttachment(el.dataset.key);
     } else if (action === 'stop-current') {
       const t = selectedTask();
       if (t) controlTask('cancel', t.id, Number.isSafeInteger(t.rev) ? t.rev : 0);
@@ -3259,6 +3905,8 @@ function init() {
   injectStaticIcons();
   loadDraft();
   updateDock();
+  renderAttachments();
+  updateRecorderUI();
   bindComposer();
   bindGlobalEvents();
   switchTab(store.tab, true);

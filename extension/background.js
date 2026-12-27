@@ -6,10 +6,14 @@
  *  3. 汇聚状态快照并推送给侧边栏界面（panel/panel.html）。
  */
 import { AgentEngine } from './lib/agent-engine.js';
+import { RecorderManager } from './lib/recorder-manager.js';
 
 const HOST_NAME = 'org.chord.harness';
 const SETTINGS_KEY = 'chord.settings.v1';
 const DEFAULT_SETTINGS = { allowDemoFallback: true, pollMs: 2000, autoConnect: true };
+// 只有幂等读取才允许在原生宿主断连/不可用时自动切到内置引擎。
+// task.create / followup / control / retry / approve / provider.save 等可能改变外部状态或计费，结果未知时绝不自动重放。
+const SAFE_NATIVE_RPC = new Set(['sys.ping', 'state.get', 'report.get', 'provider.list', 'provider.models', 'persona.list', 'memory.list', 'job.list']);
 
 let settings = { ...DEFAULT_SETTINGS };
 let snapshot = { tasks: [], activeId: null, providers: [], system: null };
@@ -60,7 +64,13 @@ class NativeLink {
   #failAll(reason) {
     for (const [, item] of this.pending) {
       clearTimeout(item.timer);
-      item.resolve({ ok: false, error: { code: 'NATIVE_DISCONNECTED', message: reason || '原生宿主已断开' }, transportDown: true });
+      const safe = SAFE_NATIVE_RPC.has(item.method);
+      item.resolve({
+        ok: false,
+        error: { code: safe ? 'NATIVE_DISCONNECTED' : 'NATIVE_DISCONNECTED_OUTCOME_UNKNOWN', message: (reason || '原生宿主已断开') + (safe ? '' : `；操作 ${item.method} 已发出但结果未知，不会自动重放`) },
+        transportDown: true,
+        outcomeUnknown: !safe,
+      });
     }
     this.pending.clear();
   }
@@ -128,16 +138,17 @@ class NativeLink {
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        resolve({ ok: false, error: { code: 'TIMEOUT', message: '控制器响应超时' } });
+        const safe = SAFE_NATIVE_RPC.has(method);
+        resolve({ ok: false, error: { code: safe ? 'TIMEOUT' : 'TIMEOUT_OUTCOME_UNKNOWN', message: safe ? '控制器响应超时' : `控制器响应超时：操作 ${method} 结果未知，不会自动重放` }, outcomeUnknown: !safe });
       }, timeoutMs);
-      this.pending.set(id, { resolve, timer });
+      this.pending.set(id, { resolve, timer, method });
       try {
         this.port.postMessage(msg);
       } catch (e) {
         clearTimeout(timer);
         this.pending.delete(id);
         this.healthy = false;
-        resolve({ ok: false, error: { code: 'POST_FAILED', message: e?.message || '发送失败' }, transportDown: true });
+        resolve({ ok: false, error: { code: 'POST_FAILED', message: e?.message || '发送失败' }, transportDown: true, outcomeUnknown: !SAFE_NATIVE_RPC.has(method) });
       }
     });
   }
@@ -153,6 +164,14 @@ const engine = new AgentEngine({
     }
   },
 });
+
+// 隔离无痕录制器：顶层注册 debugger / tabs / runtime 监听，Service Worker 被唤醒也能继续采集。
+const recorder = new RecorderManager({
+  onChange: () => {
+    broadcast();
+  },
+});
+recorder.bind();
 
 function nativeErrorText(err) {
   const s = String(err || '');
@@ -245,6 +264,15 @@ function mergeResult(result) {
 /* RPC 分发                                                            */
 /* ------------------------------------------------------------------ */
 async function rpc(method, params = {}) {
+  if (String(method || '').startsWith('recorder.')) {
+    const rr = await recorder.call(method, params);
+    if (rr.ok) broadcast();
+    return rr;
+  }
+  // 带附件 / 录制包的任务需要内置多 harness 工作台，直接交给内置引擎（原生旧宿主不支持多模态与工作台）。
+  if ((method === 'task.create' || method === 'task.followup') && Array.isArray(params?.attachments) && params.attachments.length) {
+    return engineRpc(method, params);
+  }
   // 热路径：已确认原生控制器在线时才走原生；其余情况直接走内置引擎，不再每次 RPC 都阻塞探测原生宿主
   if (connection.mode === 'native' && native.port && native.healthy) {
     const r = await native.call(method, params, 25000);
@@ -259,7 +287,10 @@ async function rpc(method, params = {}) {
     }
     if (r.transportDown) {
       markNativeLost(r.error);
-      if (settings.allowDemoFallback) return engineRpc(method, params);
+      if (settings.allowDemoFallback && SAFE_NATIVE_RPC.has(method)) return engineRpc(method, params);
+      if (r.outcomeUnknown) {
+        return { ok: false, error: { code: 'OUTCOME_UNKNOWN', message: `原生宿主在操作 ${method} 执行期间断开；结果未知，未自动切换到内置引擎重放。请先核对实际状态。原始信息：${r.error?.message || ''}` }, outcomeUnknown: true, transportDown: true };
+      }
       return r;
     }
     return r;
@@ -306,6 +337,7 @@ function envelope() {
     snapshot,
     connection,
     settings,
+    recorder: recorder.publicState(),
     serverTime: Date.now(),
   };
 }

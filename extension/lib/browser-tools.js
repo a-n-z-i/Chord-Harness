@@ -90,6 +90,75 @@ async function resolveTab(tabId) {
   return activeTab();
 }
 
+/** 页面写工具：准入时必须固定目标，执行前再核对一次。 */
+export const TAB_WRITE_TOOLS = new Set(['reload_page', 'click_element', 'type_text', 'navigate', 'scroll_page', 'run_script']);
+
+const originOf = (u) => {
+  try {
+    return new URL(String(u || '')).origin;
+  } catch {
+    return '';
+  }
+};
+
+/**
+ * 准入时固定目标：windowId / tabId / documentId / origin。
+ * documentId 来自 chrome.scripting 的 InjectionResult；受限页面拿不到时退回固定 tabId + windowId + URL。
+ */
+export async function pinToolTarget(name, args = {}) {
+  if (!TAB_WRITE_TOOLS.has(name)) return null;
+  const tab = await resolveTab(Number.isInteger(args.tabId) && args.tabId > 0 ? args.tabId : undefined);
+  let documentId = '';
+  let liveUrl = String(tab.url || '');
+  try {
+    const out = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => location.href });
+    documentId = String(out?.[0]?.documentId || '');
+    if (typeof out?.[0]?.result === 'string') liveUrl = out[0].result;
+  } catch {
+    /* 受限页或正在切换：仍固定 tab/window/origin，执行时若变化会拒绝 */
+  }
+  return {
+    kind: 'tab',
+    windowId: tab.windowId,
+    tabId: tab.id,
+    documentId,
+    origin: originOf(liveUrl || tab.url),
+    url: liveUrl || String(tab.url || ''),
+    admittedAt: Date.now(),
+  };
+}
+
+/** 派发前核验目标仍与准入时一致；不一致抛 STALE_TARGET，绝不把动作落到新页面。 */
+export async function verifyToolTarget(name, args, pin) {
+  if (!pin) return;
+  const stale = (why) => Object.assign(new Error(`目标已变化，拒绝执行（STALE_TARGET）：${why}`), { code: 'STALE_TARGET' });
+  if (pin.kind !== 'tab') return;
+  let tab;
+  try {
+    tab = await chrome.tabs.get(pin.tabId);
+  } catch {
+    throw stale('原标签页已关闭');
+  }
+  if (!tab || tab.windowId !== pin.windowId) throw stale('标签页已不在原窗口');
+  const origin = originOf(tab.url);
+  if (origin !== pin.origin) throw stale(`来源由 ${pin.origin || '(未知)'} 变为 ${origin || '(未知)'}`);
+  if (pin.documentId) {
+    let nowDoc = '';
+    let nowUrl = '';
+    try {
+      const out = await chrome.scripting.executeScript({ target: { tabId: pin.tabId }, func: () => location.href });
+      nowDoc = String(out?.[0]?.documentId || '');
+      if (typeof out?.[0]?.result === 'string') nowUrl = out[0].result;
+    } catch {
+      throw stale('无法再确认原文档');
+    }
+    if (!nowDoc || nowDoc !== pin.documentId) throw stale('文档已切换或重新加载');
+    if (pin.origin && originOf(nowUrl) !== pin.origin) throw stale('当前文档来源已变化');
+  } else if (String(tab.url || '') !== pin.url) {
+    throw stale('受限页面地址已变化');
+  }
+}
+
 function tabBrief(t) {
   return { id: t.id, title: t.title || '', url: t.url || '', active: !!t.active, status: t.status || '' };
 }
@@ -348,7 +417,16 @@ async function pageEvalDirect(tab, code) {
 }
 
 /** 扩展后台直接发起 HTTP 请求：不受页面 CSP / CORS 限制（依赖 <all_urls> 主机权限）。 */
-async function httpRequest(args = {}, signal) {
+function sanitizeResponseHeaders(resp) {
+  const hdrs = {};
+  resp.headers.forEach((v, k) => {
+    if (/(set-cookie|cookie|authorization|proxy-authorization|www-authenticate)/i.test(k)) hdrs[k] = '[REDACTED:header]';
+    else hdrs[k] = v;
+  });
+  return hdrs;
+}
+
+async function httpRequest(args = {}, signal, options = {}) {
   let u = null;
   try {
     u = new URL(String(args.url || ''));
@@ -374,6 +452,7 @@ async function httpRequest(args = {}, signal) {
   }
   const timeoutMs = clamp(int(args.timeoutMs, 15000), 1000, 30000);
   const maxChars = clamp(int(args.maxChars, 12000), 500, 50000);
+  const captureLimit = clamp(int(args.captureChars, 8 * 1024 * 1024), 500, 8 * 1024 * 1024);
   const ac = new AbortController();
   const onAbort = () => ac.abort();
   if (signal) {
@@ -387,13 +466,74 @@ async function httpRequest(args = {}, signal) {
       /* ignore */
     }
   }, timeoutMs);
+  let captured = '';
+  let completeCapture = true;
+  let incompleteReason = '';
+  let bytesRead = 0;
+  let resp = null;
+  let sawBytes = false;
+  const append = (text) => {
+    if (!text) return;
+    const room = captureLimit - captured.length;
+    if (room <= 0) {
+      completeCapture = false;
+      if (!incompleteReason) incompleteReason = 'capture_limit';
+      return;
+    }
+    if (text.length > room) {
+      captured += text.slice(0, room);
+      completeCapture = false;
+      if (!incompleteReason) incompleteReason = 'capture_limit';
+    } else captured += text;
+  };
+  const snapshot = () => {
+    if (typeof options.capture !== 'function') return null;
+    try {
+      return options.capture({
+        kind: 'http_response',
+        source: (resp && resp.url) || u.href,
+        content: captured,
+        captured: [[0, captured.length]],
+        completeCapture,
+        incompleteReason: incompleteReason || undefined,
+        meta: { status: resp?.status || 0, bytesRead, contentType: resp?.headers?.get('content-type') || '', method, captureLimit },
+      });
+    } catch {
+      return { evidenceId: '', error: '证据快照保存失败' };
+    }
+  };
   try {
-    const resp = await fetch(u.href, { method, headers, body, redirect: 'follow', credentials: 'omit', signal: ac.signal });
-    const text = await resp.text();
-    const hdrs = {};
-    resp.headers.forEach((v, k) => {
-      hdrs[k] = v;
-    });
+    resp = await fetch(u.href, { method, headers, body, redirect: 'follow', credentials: 'omit', signal: ac.signal });
+    if (method === 'HEAD' || !resp.body || typeof resp.body.getReader !== 'function') {
+      const text = await resp.text();
+      bytesRead = text.length;
+      append(text);
+    } else {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          sawBytes = true;
+          bytesRead += value.byteLength || value.length || 0;
+        }
+        append(decoder.decode(value || new Uint8Array(), { stream: true }));
+        if (!completeCapture) {
+          try {
+            await reader.cancel();
+          } catch {
+            /* ignore */
+          }
+          break;
+        }
+      }
+      append(decoder.decode());
+    }
+    const hdrs = sanitizeResponseHeaders(resp);
+    const ev = snapshot();
+    const previewBody = captured.slice(0, maxChars);
+    const meta = ev && ev.evidenceId ? { evidenceId: ev.evidenceId, revision: ev.revision, unit: ev.unit || 'char16', captured: ev.captured, completeCapture: ev.completeCapture, incompleteReason: ev.incompleteReason || '' } : {};
     return {
       ok: true,
       content: JSON.stringify({
@@ -403,12 +543,21 @@ async function httpRequest(args = {}, signal) {
         url: resp.url || u.href,
         contentType: resp.headers.get('content-type') || '',
         headers: hdrs,
-        truncated: text.length > maxChars,
-        length: text.length,
-        body: text.slice(0, maxChars),
+        truncated: captured.length > maxChars || !completeCapture,
+        length: captured.length,
+        completeCapture,
+        incompleteReason: incompleteReason || undefined,
+        bytesRead,
+        presentationRange: [0, previewBody.length],
+        ...meta,
+        body: previewBody,
       }),
     };
   } catch (e) {
+    if (captured.length) {
+      if (!incompleteReason) incompleteReason = signal?.aborted ? 'cancelled' : ac.signal.aborted ? 'timeout' : 'stream_error';
+    }
+    if (resp && typeof options.capture === 'function') snapshot();
     if (signal?.aborted) throw new Error('请求已取消');
     if (ac.signal.aborted) throw new Error(`请求超时（${timeoutMs}ms）：${u.href}`);
     throw new Error('请求失败：' + (e?.message || e));
@@ -687,11 +836,28 @@ export const TOOLS = [
           url: { type: 'string', description: 'http(s) URL' },
           method: { type: 'string', description: 'GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS，默认 GET' },
           headers: { type: 'object', description: '请求头键值对' },
-          body: { type: 'string', description: '请求体（字符串；对象会自动转 JSON）' },
+          body: { anyOf: [{ type: 'string' }, { type: 'object' }, { type: 'array' }], description: '请求体（字符串；对象会自动转 JSON）' },
           timeoutMs: { type: 'number', description: '超时毫秒，默认 15000，最大 30000' },
-          maxChars: { type: 'number', description: '返回正文最大字符数，默认 12000' },
+          maxChars: { type: 'number', description: '首次展示的正文最大字符数，默认 12000，最大 50000；原文另存只读证据快照' },
+          captureChars: { type: 'number', description: '可选，只读证据最多采集的字符数，默认 8388608' },
         },
         required: ['url'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_evidence',
+      description: '按证据 ID、版本与左闭右开字符范围回读只读快照。工具结果里给出的 captured 是已采集范围；presented 只是已展示范围。未采集、过期、版本冲突会分别返回明确状态。',
+      parameters: {
+        type: 'object',
+        properties: {
+          evidenceId: { type: 'string', description: '例如 ev-42' },
+          revision: { type: 'integer', description: '证据版本号' },
+          range: { type: 'array', items: { type: 'integer' }, minItems: 2, maxItems: 2, description: '左闭右开 [start,end]，单位 char16' },
+        },
+        required: ['evidenceId'],
       },
     },
   },
@@ -718,6 +884,7 @@ export const TOOL_MAP = {
   scroll_page: { label: '滚动页面', risk: 'low', summary: () => '滚动当前页面' },
   run_script: { label: '执行页面脚本', risk: 'high', summary: (a = {}) => '在当前页面执行 JavaScript：' + String(a.code || '').replace(/\s+/g, ' ').slice(0, 100) },
   http_request: { label: '发起 HTTP 请求', risk: 'low', summary: (a = {}) => String(a.method || 'GET').toUpperCase() + ' ' + String(a.url || '').slice(0, 120) },
+  read_evidence: { label: '回读证据快照', risk: 'low', summary: (a = {}) => `读取 ${String(a.evidenceId || '')} @r${a.revision ?? '当前'} 范围 ${JSON.stringify(a.range ?? '全部已采集')}` },
 };
 
 /* ------------------------------------------------------------------ */
@@ -961,7 +1128,7 @@ export async function executeTool(name, args = {}, ctx = {}) {
         return { ok: true, content: JSON.stringify(r) };
       }
       case 'http_request': {
-        return await httpRequest(a, ctx && ctx.signal);
+        return await httpRequest(a, ctx && ctx.signal, { capture: ctx && ctx.capture });
       }
       default:
         return { ok: false, content: '未知工具：' + name };

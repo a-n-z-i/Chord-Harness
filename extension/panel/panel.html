@@ -94,6 +94,7 @@
             <span class="conn-label" id="connLabel">连接中…</span>
           </button>
           <button class="icon-btn" data-action="refresh" title="立即刷新" aria-label="立即刷新" id="refreshBtn"></button>
+          <button class="icon-btn rec-lib-btn" data-action="open-recordings" title="录制与产物" aria-label="录制与产物" id="recLibBtn"></button>
         </div>
       </header>
 
@@ -140,6 +141,7 @@
                 <input id="urlInput" type="url" maxlength="2048" placeholder="目标地址（可选），例如 https://example.com" spellcheck="false" />
                 <button type="button" class="ur-close" data-action="toggle-url" aria-label="收起地址栏"><span data-ico="stop"></span></button>
               </div>
+              <div class="attach-tray" id="attachTray" hidden></div>
               <textarea id="goalInput" rows="1" maxlength="4000" placeholder="描述你的目标，例如：检查当前页面的报错并给出修复建议"></textarea>
               <div class="composer-bar">
                 <div class="composer-left">
@@ -149,12 +151,18 @@
                   <button type="button" class="dock-btn" data-action="toggle-url" id="urlBtn" title="指定目标地址">
                     <span class="dock-ico" data-ico="link"></span><span id="urlBtnLabel">目标地址</span>
                   </button>
+                  <button type="button" class="dock-btn rec-btn" data-action="toggle-recording" id="recordBtn" title="录制：自动创建隔离无痕窗口，记录操作与网络并整理成可复用文件">
+                    <span class="dock-ico" data-ico="record"></span><span id="recordBtnLabel">录制</span>
+                  </button>
                   <button type="button" class="dock-btn stop-pill" data-action="stop-current" id="stopBtn" hidden title="停止当前任务">
                     <span class="dock-ico" data-ico="stop"></span>停止
                   </button>
                   <span class="session-ctx" id="sessionCtx"></span>
                 </div>
                 <div class="composer-right">
+                  <button type="button" class="dock-btn attach-btn" data-action="pick-attachments" id="attachBtn" title="添加图片、文档、代码、压缩包或 EXE（也可拖拽 / 粘贴）">
+                    <span class="dock-ico" data-ico="paperclip"></span>
+                  </button>
                   <button type="button" class="dock-btn model-pill" data-action="go-providers" id="modelPill" title="当前模型（点击管理）">
                     <span class="dock-ico" data-ico="cpu"></span><span id="modelPillLabel">模型</span>
                   </button>
@@ -163,8 +171,9 @@
                   </button>
                 </div>
               </div>
+              <input type="file" id="fileInput" multiple hidden />
             </form>
-            <div class="dock-hint">Enter 发送 · Shift + Enter 换行 · 已长期授权浏览器操作，自动执行</div>
+            <div class="dock-hint">Enter 发送 · Shift + Enter 换行 · 支持拖拽 / 粘贴附件与录制包</div>
           </div>
         </section>
 

@@ -1,0 +1,331 @@
+{
+  "incognitoAccess": {
+    "before": {
+      "state": "ENABLED",
+      "incognito": {
+        "isActive": false,
+        "isEnabled": true
+      }
+    },
+    "after": {
+      "state": "ENABLED",
+      "incognito": {
+        "isActive": true,
+        "isEnabled": true
+      }
+    }
+  },
+  "windows": [
+    {
+      "id": 1293602407,
+      "incognito": false,
+      "tabs": [
+        {
+          "url": "about:blank",
+          "incognito": false
+        },
+        {
+          "url": "chrome://extensions/?id=ddlmgekhgnbadcmlogkokdnmibkofaol",
+          "incognito": false
+        },
+        {
+          "url": "chrome-extension://ddlmgekhgnbadcmlogkokdnmibkofaol/panel/panel.html",
+          "incognito": false
+        }
+      ]
+    },
+    {
+      "id": 1293602411,
+      "incognito": true,
+      "tabs": [
+        {
+          "url": "",
+          "incognito": true
+        }
+      ]
+    }
+  ],
+  "pageOutcome": {
+    "href": "http://127.0.0.1:16089/dashboard?user=alice&token=<token>",
+    "title": "Chord 仪表盘",
+    "result": "找到 3 条结果：Chord 录制指南、HAR 1.2 规范、多模态工作台",
+    "who": "alice"
+  },
+  "clickRects": {
+    "rectUser": {
+      "x": 632,
+      "y": 393,
+      "w": 320,
+      "h": 37
+    },
+    "rectPass": {
+      "x": 632,
+      "y": 461,
+      "w": 320,
+      "h": 37
+    },
+    "rectSubmit": {
+      "x": 632,
+      "y": 516,
+      "w": 320,
+      "h": 41
+    },
+    "rectRefresh": {
+      "x": 1070.35,
+      "y": 134.5,
+      "w": 83.328125,
+      "h": 39
+    },
+    "rectSearch": {
+      "x": 495.01,
+      "y": 134.5,
+      "w": 922.015625,
+      "h": 39
+    },
+    "rectGo": {
+      "x": 992.35,
+      "y": 134.5,
+      "w": 56.671875,
+      "h": 39
+    },
+    "rectBroken": {
+      "x": 1175.01,
+      "y": 134.5,
+      "w": 109.984375,
+      "h": 39
+    }
+  },
+  "recordingCounts": {
+    "actions": 15,
+    "requests": 8,
+    "pages": 2,
+    "debugEvents": 16,
+    "apiCandidates": 7,
+    "errors": 2
+  },
+  "actionTimeline": [
+    {
+      "seq": 1,
+      "kind": "tab_created",
+      "target": "about:blank"
+    },
+    {
+      "seq": 2,
+      "kind": "navigate",
+      "target": "http://127.0.0.1:16089/app"
+    },
+    {
+      "seq": 3,
+      "kind": "scroll"
+    },
+    {
+      "seq": 4,
+      "kind": "click",
+      "target": "#username"
+    },
+    {
+      "seq": 5,
+      "kind": "input",
+      "target": "#username",
+      "value": "alice"
+    },
+    {
+      "seq": 6,
+      "kind": "click",
+      "target": "#password"
+    },
+    {
+      "seq": 7,
+      "kind": "input",
+      "target": "#password",
+      "value": "<redacted>"
+    },
+    {
+      "seq": 8,
+      "kind": "click",
+      "target": "#submit"
+    },
+    {
+      "seq": 9,
+      "kind": "navigate",
+      "target": "http://127.0.0.1:16089/dashboard?user=alice&token=⟦CHORD:s5:tokens⟧"
+    },
+    {
+      "seq": 10,
+      "kind": "scroll"
+    },
+    {
+      "seq": 11,
+      "kind": "click",
+      "target": "#refresh-profile"
+    },
+    {
+      "seq": 12,
+      "kind": "click",
+      "target": "#search"
+    },
+    {
+      "seq": 13,
+      "kind": "input",
+      "target": "#search",
+      "value": "hello world"
+    },
+    {
+      "seq": 14,
+      "kind": "click",
+      "target": "#go"
+    },
+    {
+      "seq": 15,
+      "kind": "click",
+      "target": "#broken"
+    }
+  ],
+  "sanitizedFiles": [
+    "network.har",
+    "actions.jsonl",
+    "pages.json",
+    "debug.jsonl",
+    "summary.json",
+    "report.md",
+    "manifest.json"
+  ],
+  "har": {
+    "entries": 8,
+    "methods": [
+      "GET",
+      "POST"
+    ],
+    "statuses": [
+      200,
+      404
+    ],
+    "screenshotApi": [
+      "POST /api/login → 200",
+      "GET /api/profile → 200",
+      "GET /api/profile → 200",
+      "POST /api/search → 200",
+      "GET /api/notfound → 404"
+    ]
+  },
+  "audit": {
+    "grants": 2,
+    "exports": 4,
+    "modes": [
+      "sanitized",
+      "authorized-with-secrets"
+    ]
+  },
+  "uiAuthorizedExport": true,
+  "composerChips": [
+    {
+      "cls": "att-chip is-recording",
+      "text": "Chord 仪表盘 · 127.0.0.1 录制包 · 15 动作 · 8 请求 · HAR 1.2"
+    },
+    {
+      "cls": "att-chip",
+      "text": "dashboard-shot.png 88 B · 53a0fa6b28 PNG 图片"
+    },
+    {
+      "cls": "att-chip",
+      "text": "release-notes.md 159 B · b9074cf767 纯文本 / Markdown"
+    },
+    {
+      "cls": "att-chip",
+      "text": "helper.js 142 B · 3026f5bd68 源代码"
+    },
+    {
+      "cls": "att-chip",
+      "text": "测试方案.docx 456 B · 0fbc9a0284 Word 文档 (DOCX)"
+    },
+    {
+      "cls": "att-chip",
+      "text": "logs.zip 310 B · 45bf3ed83a ZIP 压缩包"
+    },
+    {
+      "cls": "att-chip",
+      "text": "suspicious-demo.exe 4.0 KB · 76f11bd049 高风险"
+    }
+  ],
+  "workbench": {
+    "state": "completed",
+    "status": "completed",
+    "verification": {
+      "passed": true,
+      "rounds": 1,
+      "defects": [],
+      "totalChecks": 26,
+      "passedChecks": 26,
+      "score": 100
+    },
+    "harnesses": [
+      {
+        "role": "intake",
+        "status": "done"
+      },
+      {
+        "role": "planner",
+        "status": "done"
+      },
+      {
+        "role": "script-engineer",
+        "status": "done"
+      },
+      {
+        "role": "api-engineer",
+        "status": "done"
+      },
+      {
+        "role": "protocol-analyst",
+        "status": "done"
+      },
+      {
+        "role": "sandbox-analyst",
+        "status": "done"
+      },
+      {
+        "role": "workflow-architect",
+        "status": "done"
+      },
+      {
+        "role": "executor",
+        "status": "done"
+      },
+      {
+        "role": "verifier",
+        "status": "done"
+      }
+    ],
+    "files": [
+      "automation.playwright.mjs",
+      "api-replay.mjs",
+      "api-plan.json",
+      "protocol-report.md",
+      "protocol-model.json",
+      "attachment-analysis.md",
+      "workflow.json"
+    ],
+    "intent": [
+      "automation",
+      "api",
+      "protocol",
+      "workflow",
+      "analysis"
+    ]
+  },
+  "uiDelivery": {
+    "cards": 7,
+    "userAttachmentChips": 7,
+    "answerChars": 1181
+  },
+  "generatedApiDryRun": [
+    "[DRY-RUN] 01. POST POST /api/login -> http://127.0.0.1:16089/api/login headers=Accept,Accept-Language,Content-Type,Origin,Referer,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site,User-Agent,sec-ch-ua,sec-ch-ua-mobile,sec-ch-ua-platform body=69 bytes",
+    "[DRY-RUN] 02. GET GET /api/profile -> http://127.0.0.1:16089/api/profile?tab=overview&token={{CHORD_SECRET_s5}} headers=Accept,Accept-Language,Authorization,Cookie,Referer,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site,User-Agent,X-Chord-Demo,sec-ch-ua,sec-ch-ua-mobile,sec-ch-ua-platform",
+    "[DRY-RUN] 03. GET GET /api/profile -> http://127.0.0.1:16089/api/profile?tab=refresh&token={{CHORD_SECRET_s5}} headers=Accept,Accept-Language,Authorization,Cookie,Referer,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site,User-Agent,X-Chord-Demo,sec-ch-ua,sec-ch-ua-mobile,sec-ch-ua-platform",
+    "[DRY-RUN] 04. POST POST /api/search -> http://127.0.0.1:16089/api/search?token={{CHORD_SECRET_s5}} headers=Accept,Accept-Language,Authorization,Content-Type,Cookie,Origin,Referer,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site,User-Agent,sec-ch-ua,sec-ch-ua-mobile,sec-ch-ua-platform body=65 bytes",
+    "[DRY-RUN] 05. GET GET /api/notfound -> http://127.0.0.1:16089/api/notfound?token={{CHORD_SECRET_s5}} headers=Accept,Accept-Language,Cookie,Referer,Sec-Fetch-Dest,Sec-Fetch-Mode,Sec-Fetch-Site,User-Agent,sec-ch-ua,sec-ch-ua-mobile,sec-ch-ua-platform",
+    "API 调用方案 dry-run：5 成功 / 0 失败 / 共 5 个步骤"
+  ],
+  "panelErrors": 0,
+  "ok": true
+}
